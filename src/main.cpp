@@ -37,6 +37,8 @@ void setupSpawnPointMarker();
 void renderSpawnPoints();
 void addSpawnPoint(float x, float z);
 void removeLastSpawnPoint();
+void setupSkybox();
+void renderSkybox();
 
 // 全局变量
 unsigned int SCR_WIDTH = 800;
@@ -51,6 +53,8 @@ float lastFrame = 0.0f;
 // [新增] 粒子系统
 ParticleSystem particleSystem(5000); // 最多5000个粒子
 
+
+
 // 烟花位置标记相关
 std::vector<glm::vec3> fireworkSpawnPoints;
 unsigned int spawnPointVAO, spawnPointVBO;
@@ -61,6 +65,12 @@ bool spawnPointsInitialized = false;
 unsigned int groundVAO, groundVBO;
 unsigned int groundShaderProgram; // 地面着色器程序ID
 bool groundInitialized = false;
+
+// 天空盒渲染相关
+unsigned int skyboxVAO, skyboxVBO;
+unsigned int skyboxTextureID;
+unsigned int skyboxShaderProgram; // 天空盒着色器程序ID
+bool skyboxInitialized = false;
 
 int main() {
   // ----------------------------------------------
@@ -102,6 +112,9 @@ int main() {
   // [初始化烟花生成点标记]
   setupSpawnPointMarker();
   
+  // [初始化天空盒]
+  setupSkybox();
+  
   // 添加默认的烟花生成点在原点
   addSpawnPoint(0.0f, 0.0f);
 
@@ -122,8 +135,7 @@ int main() {
     // 渲染循环
     // -----------------------------------------------------------------
 
-    // 清除缓冲区
-    glClearColor(0.1f, 0.1f, 0.1f, 1.0f); // 深色背景模拟夜空
+    // 清除缓冲区 - 不再需要设置背景色，因为有天空盒
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 
     // 设置投影和视图矩阵
@@ -131,6 +143,9 @@ int main() {
                          (float)SCR_WIDTH / (float)SCR_HEIGHT, 0.1f, 100.0f);
     glm::mat4 view = camera.GetViewMatrix();
 
+    // 渲染天空盒（在其他物体之前，这样它总是显示在后面）
+    renderSkybox();
+    
     // 渲染地面
     renderGround();
     
@@ -160,8 +175,7 @@ int main() {
     }
     
     // 渲染粒子系统
-    Shader tempShader("res/shader/particle.vs", "res/shader/particle.fs");
-    particleSystem.render(tempShader, view, projection);
+    particleSystem.render(view, projection);  // 使用ParticleSystem内部的着色器
 
     // ----- 交换缓冲区 -----
     glfwSwapBuffers(window);
@@ -259,8 +273,8 @@ void setupGround() {
 
         void main()
         {
-            // 使用更暗的绿色表示地面
-            FragColor = vec4(0.05f, 0.15f, 0.05f, 1.0f);
+            // 使用深灰色表示地面，更符合夜空场景
+            FragColor = vec4(0.1f, 0.1f, 0.1f, 1.0f);
         }
     )";
 
@@ -472,4 +486,190 @@ void mouse_button_callback(GLFWwindow* window, int button, int action, int mods)
             removeLastSpawnPoint();
         }
     }
+}
+
+// 设置天空盒
+void setupSkybox() {
+    if (skyboxInitialized) return;
+    
+    // 编译天空盒着色器
+    const char* skyboxVertexShaderSource = R"(
+        #version 330 core
+        layout (location = 0) in vec3 aPos;
+
+        out vec3 TexCoords;
+
+        uniform mat4 projection;
+        uniform mat4 view;
+
+        void main()
+        {
+            TexCoords = aPos;
+            vec4 pos = projection * view * vec4(aPos, 1.0);
+            gl_Position = pos.xyww;  // 将w分量复制到z分量，使天空盒始终在远平面上
+        }
+    )";
+
+    const char* skyboxFragmentShaderSource = R"(
+        #version 330 core
+        out vec4 FragColor;
+        
+        in vec3 TexCoords;
+        
+        uniform samplerCube skybox;
+
+        void main()
+        {    
+            FragColor = texture(skybox, TexCoords);
+        }
+    )";
+
+    // 编译着色器
+    unsigned int vertex = glCreateShader(GL_VERTEX_SHADER);
+    glShaderSource(vertex, 1, &skyboxVertexShaderSource, NULL);
+    glCompileShader(vertex);
+    
+    unsigned int fragment = glCreateShader(GL_FRAGMENT_SHADER);
+    glShaderSource(fragment, 1, &skyboxFragmentShaderSource, NULL);
+    glCompileShader(fragment);
+    
+    skyboxShaderProgram = glCreateProgram();
+    glAttachShader(skyboxShaderProgram, vertex);
+    glAttachShader(skyboxShaderProgram, fragment);
+    glLinkProgram(skyboxShaderProgram);
+    
+    // 清除着色器对象
+    glDeleteShader(vertex);
+    glDeleteShader(fragment);
+    
+    // 创建天空盒顶点数据（单位立方体）
+    float skyboxVertices[] = {
+        // 坐标
+        -1.0f,  1.0f, -1.0f,
+        -1.0f, -1.0f, -1.0f,
+         1.0f, -1.0f, -1.0f,
+         1.0f, -1.0f, -1.0f,
+         1.0f,  1.0f, -1.0f,
+        -1.0f,  1.0f, -1.0f,
+
+        -1.0f, -1.0f,  1.0f,
+        -1.0f, -1.0f, -1.0f,
+        -1.0f,  1.0f, -1.0f,
+        -1.0f,  1.0f, -1.0f,
+        -1.0f,  1.0f,  1.0f,
+        -1.0f, -1.0f,  1.0f,
+
+         1.0f, -1.0f, -1.0f,
+         1.0f, -1.0f,  1.0f,
+         1.0f,  1.0f,  1.0f,
+         1.0f,  1.0f,  1.0f,
+         1.0f,  1.0f, -1.0f,
+         1.0f, -1.0f, -1.0f,
+
+        -1.0f, -1.0f,  1.0f,
+        -1.0f,  1.0f,  1.0f,
+         1.0f,  1.0f,  1.0f,
+         1.0f,  1.0f,  1.0f,
+         1.0f, -1.0f,  1.0f,
+        -1.0f, -1.0f,  1.0f,
+
+        -1.0f,  1.0f, -1.0f,
+         1.0f,  1.0f, -1.0f,
+         1.0f,  1.0f,  1.0f,
+         1.0f,  1.0f,  1.0f,
+        -1.0f,  1.0f,  1.0f,
+        -1.0f,  1.0f, -1.0f,
+
+        -1.0f, -1.0f, -1.0f,
+        -1.0f, -1.0f,  1.0f,
+         1.0f, -1.0f, -1.0f,
+         1.0f, -1.0f, -1.0f,
+        -1.0f, -1.0f,  1.0f,
+         1.0f, -1.0f,  1.0f
+    };
+    
+    glGenVertexArrays(1, &skyboxVAO);
+    glGenBuffers(1, &skyboxVBO);
+    
+    glBindVertexArray(skyboxVAO);
+    glBindBuffer(GL_ARRAY_BUFFER, skyboxVBO);
+    glBufferData(GL_ARRAY_BUFFER, sizeof(skyboxVertices), &skyboxVertices, GL_STATIC_DRAW);
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 3 * sizeof(float), (void*)0);
+    glBindVertexArray(0);
+    
+    // 加载天空盒纹理
+    std::vector<std::string> faces = {
+        "/home/zeng/Public/OpenGL/test/vendor/Powerlines/posx.jpg", // right
+        "/home/zeng/Public/OpenGL/test/vendor/Powerlines/negx.jpg", // left
+        "/home/zeng/Public/OpenGL/test/vendor/Powerlines/posy.jpg", // top
+        "/home/zeng/Public/OpenGL/test/vendor/Powerlines/negy.jpg", // bottom
+        "/home/zeng/Public/OpenGL/test/vendor/Powerlines/posz.jpg", // back
+        "/home/zeng/Public/OpenGL/test/vendor/Powerlines/negz.jpg"  // front
+    };
+    
+    glGenTextures(1, &skyboxTextureID);
+    glBindTexture(GL_TEXTURE_CUBE_MAP, skyboxTextureID);
+
+    int width, height, nrChannels;
+    for (unsigned int i = 0; i < faces.size(); i++) {
+        unsigned char *data = stbi_load(faces[i].c_str(), &width, &height, &nrChannels, 0);
+        if (data) {
+            glTexImage2D(GL_TEXTURE_CUBE_MAP_POSITIVE_X + i, 0, GL_RGB, width, height, 0, GL_RGB, GL_UNSIGNED_BYTE, data);
+            stbi_image_free(data);
+        }
+        else {
+            std::cout << "天空盒纹理加载失败: " << faces[i] << std::endl;
+        }
+    }
+    
+    glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_WRAP_R, GL_CLAMP_TO_EDGE);
+    
+    glBindTexture(GL_TEXTURE_CUBE_MAP, 0);
+    
+    skyboxInitialized = true;
+}
+
+// 渲染天空盒
+void renderSkybox() {
+    if (!skyboxInitialized) return;
+    
+    // 保存当前深度测试状态
+    GLboolean depthEnabled;
+    glGetBooleanv(GL_DEPTH_TEST, &depthEnabled);
+    
+    // 禁用深度写入，但保持深度测试
+    glDepthMask(GL_FALSE);
+    
+    // 使用天空盒着色器
+    glUseProgram(skyboxShaderProgram);
+    
+    // 设置视角矩阵（移除平移，只保留旋转）
+    glm::mat4 view = glm::mat4(glm::mat3(camera.GetViewMatrix()));
+    glm::mat4 projection = glm::perspective(glm::radians(camera.Zoom),
+                         (float)SCR_WIDTH / (float)SCR_HEIGHT, 0.1f, 100.0f);
+    
+    unsigned int viewLoc = glGetUniformLocation(skyboxShaderProgram, "view");
+    unsigned int projLoc = glGetUniformLocation(skyboxShaderProgram, "projection");
+    
+    glUniformMatrix4fv(viewLoc, 1, GL_FALSE, &view[0][0]);
+    glUniformMatrix4fv(projLoc, 1, GL_FALSE, &projection[0][0]);
+    
+    // 绑定天空盒纹理
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_CUBE_MAP, skyboxTextureID);
+    unsigned int textureLoc = glGetUniformLocation(skyboxShaderProgram, "skybox");
+    glUniform1i(textureLoc, 0);
+    
+    // 绘制天空盒
+    glBindVertexArray(skyboxVAO);
+    glDrawArrays(GL_TRIANGLES, 0, 36);
+    glBindVertexArray(0);
+    
+    // 恢复深度写入
+    glDepthMask(GL_TRUE);
 }

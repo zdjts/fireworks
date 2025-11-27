@@ -14,8 +14,20 @@ ParticleSystem::ParticleSystem(unsigned int maxParticles)
 }
 
 ParticleSystem::~ParticleSystem() {
-    glDeleteVertexArrays(1, &VAO);
-    glDeleteBuffers(1, &VBO);
+    // 确保在OpenGL上下文存在时才删除资源
+    if (particleShaderID != 0) {
+        glDeleteProgram(particleShaderID);
+        particleShaderID = 0;
+    }
+    if (VAO != 0) {
+        glDeleteVertexArrays(1, &VAO);
+    }
+    if (VBO != 0) {
+        glDeleteBuffers(1, &VBO);
+    }
+    if (particleTexture != 0) {
+        glDeleteTextures(1, &particleTexture);
+    }
 }
 
 void ParticleSystem::init() {
@@ -37,7 +49,7 @@ void ParticleSystem::initRenderData() {
     glBindVertexArray(VAO);
     glBindBuffer(GL_ARRAY_BUFFER, VBO);
     
-    // 设置顶点属性指针（每个粒子只需要位置、颜色和生命值）
+    // 设置顶点属性指针（每个粒子需要位置、颜色和大小）
     glBufferData(GL_ARRAY_BUFFER, maxParticles * sizeof(Particle), NULL, GL_DYNAMIC_DRAW);
     
     // 位置属性
@@ -48,9 +60,9 @@ void ParticleSystem::initRenderData() {
     glEnableVertexAttribArray(1);
     glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, sizeof(Particle), (void*)offsetof(Particle, color));
     
-    // 生命值属性
+    // 大小属性（原来是生命值，改为大小）
     glEnableVertexAttribArray(2);
-    glVertexAttribPointer(2, 1, GL_FLOAT, GL_FALSE, sizeof(Particle), (void*)offsetof(Particle, life));
+    glVertexAttribPointer(2, 1, GL_FLOAT, GL_FALSE, sizeof(Particle), (void*)offsetof(Particle, size));
     
     glBindVertexArray(0);
     
@@ -60,35 +72,37 @@ void ParticleSystem::initRenderData() {
 #version 330 core
 layout (location = 0) in vec3 aPos;
 layout (location = 1) in vec3 aColor;
-layout (location = 2) in float aLife;
+layout (location = 2) in float aSize;
 
 uniform mat4 projection;
 uniform mat4 view;
 uniform float particleSize;
 
 out vec3 particleColor;
-out float life;
+out float size;
 
 void main()
 {
     particleColor = aColor;
-    life = aLife;
+    size = aSize;
     
     gl_Position = projection * view * vec4(aPos, 1.0);
-    gl_PointSize = particleSize * 10.0;
+    gl_PointSize = particleSize * size * 10.0;
 }
 )";
 
         const char* fragmentShaderSource = R"(
 #version 330 core
 in vec3 particleColor;
-in float life;
+in float size;
 
 out vec4 FragColor;
 
+uniform sampler2D particleTexture;
+
 void main()
 {
-    // 创建圆形粒子
+    // 使用纹理创建圆形粒子
     vec2 coord = gl_PointCoord - vec2(0.5, 0.5);
     float distance = length(coord);
     
@@ -97,7 +111,8 @@ void main()
     }
     
     float alpha = 1.0 - smoothstep(0.4, 0.5, distance);
-    FragColor = vec4(particleColor, alpha);
+    vec4 texColor = texture(particleTexture, gl_PointCoord);
+    FragColor = vec4(particleColor * texColor.r, alpha * texColor.a);
 }
 )";
 
@@ -126,7 +141,7 @@ void main()
         // 检查编译错误
         glGetShaderiv(fragment, GL_COMPILE_STATUS, &success);
         if (!success) {
-            glGetProgramInfoLog(fragment, 512, NULL, infoLog);
+            glGetShaderInfoLog(fragment, 512, NULL, infoLog);
             std::cout << "片段着色器编译失败: " << infoLog << std::endl;
         }
         
@@ -150,6 +165,9 @@ void main()
         glDeleteShader(vertex);
         glDeleteShader(fragment);
     }
+    
+    // 初始化粒子纹理
+    initParticleTexture();
 }
 
 
@@ -207,13 +225,35 @@ void ParticleSystem::updateParticle(Particle& particle, float deltaTime) {
     // 更新位置
     particle.position += particle.velocity * deltaTime;
     
-    // 如果粒子位置太低，移除它
-    if (particle.position.y < -10.0f) {
-        particle.active = false;
+    // 地面碰撞检测和反弹
+    const float groundLevel = 0.0f;  // 地面高度
+    const float groundBounce = 0.6f; // 反弹系数，小于1.0表示能量损失
+    const float groundFriction = 0.7f; // 地面摩擦系数
+    
+    if (particle.position.y <= groundLevel) {
+        // 如果粒子碰到地面，反弹
+        particle.position.y = groundLevel; // 确保粒子不会陷入地面
+        
+        // 只有Y方向速度反向，X和Z方向应用摩擦力
+        particle.velocity.y = -particle.velocity.y * groundBounce;
+        
+        // 应用地面摩擦力
+        particle.velocity.x *= groundFriction;
+        particle.velocity.z *= groundFriction;
+        
+        // 如果反弹速度很小，则停止粒子
+        if (abs(particle.velocity.y) < 0.5f) {
+            particle.velocity.y = 0.0f;
+            // 如果水平速度也很小，可以考虑停止粒子
+            if (glm::length(glm::vec2(particle.velocity.x, particle.velocity.z)) < 0.1f) {
+                particle.velocity.x = 0.0f;
+                particle.velocity.z = 0.0f;
+            }
+        }
     }
 }
 
-void ParticleSystem::render(Shader& shader, const glm::mat4& view, const glm::mat4& projection) {
+void ParticleSystem::render(const glm::mat4& view, const glm::mat4& projection) {
     // 只有在有活跃粒子时才渲染
     if (activeParticles == 0) return;
     
@@ -225,6 +265,11 @@ void ParticleSystem::render(Shader& shader, const glm::mat4& view, const glm::ma
     glUniformMatrix4fv(glGetUniformLocation(particleShaderID, "projection"), 1, GL_FALSE, &projection[0][0]);
     glUniform1f(glGetUniformLocation(particleShaderID, "particleSize"), 1.0f);
     
+    // 绑定粒子纹理
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, particleTexture);
+    glUniform1i(glGetUniformLocation(particleShaderID, "particleTexture"), 0);
+    
     // 绑定VAO
     glBindVertexArray(VAO);
     
@@ -235,7 +280,7 @@ void ParticleSystem::render(Shader& shader, const glm::mat4& view, const glm::ma
     // 启用点精灵渲染
     glEnable(GL_PROGRAM_POINT_SIZE);
     glEnable(GL_BLEND);
-    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE);  // 加法混合 - 让重叠部分更亮
     glDepthMask(GL_FALSE); // 禁用深度写入，允许粒子正确混合
     
     // 绘制所有粒子
@@ -273,6 +318,46 @@ void ParticleSystem::launchFirework(const glm::vec3& startPos, FireworkType type
     rocket.type = ParticleType::Rocket; // 设置为火箭类型
     
     activeParticles++;
+}
+
+void ParticleSystem::initParticleTexture() {
+    // 生成纹理ID
+    glGenTextures(1, &particleTexture);
+    glBindTexture(GL_TEXTURE_2D, particleTexture);
+    
+    // 创建简单的光点纹理
+    const int size = 64;
+    unsigned char* data = new unsigned char[size * size * 4]; // RGBA
+    
+    for (int y = 0; y < size; y++) {
+        for (int x = 0; x < size; x++) {
+            float dx = (x - size / 2.0f) / (size / 2.0f);
+            float dy = (y - size / 2.0f) / (size / 2.0f);
+            float distance = sqrt(dx * dx + dy * dy);
+            
+            // 创建光滑的圆形光点效果
+            float intensity = 1.0f - std::min(1.0f, distance);
+            intensity = pow(intensity, 2.0f); // 平方使中心更亮
+            
+            int idx = (y * size + x) * 4;
+            data[idx] = 255;     // R
+            data[idx + 1] = 255; // G
+            data[idx + 2] = 255; // B
+            data[idx + 3] = static_cast<unsigned char>(intensity * 255); // A
+        }
+    }
+    
+    // 设置纹理参数
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, size, size, 0, GL_RGBA, GL_UNSIGNED_BYTE, data);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    
+    delete[] data;
+    
+    // 解绑纹理
+    glBindTexture(GL_TEXTURE_2D, 0);
 }
 
 void ParticleSystem::createExplosion(const glm::vec3& position, FireworkType type, const glm::vec3& color) {

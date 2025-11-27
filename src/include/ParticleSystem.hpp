@@ -58,7 +58,7 @@ public:
     void update(float deltaTime);
     
     // 渲染粒子系统
-    void render(Shader& shader, const glm::mat4& view, const glm::mat4& projection);
+    void render(const glm::mat4& view, const glm::mat4& projection);
     
     // 发射烟花
     void launchFirework(const glm::vec3& startPos, FireworkType type = FireworkType::Basic, const glm::vec3& color = glm::vec3(1.0f, 1.0f, 0.0f));
@@ -75,6 +75,7 @@ private:
     // OpenGL资源
     unsigned int VAO, VBO;
     unsigned int quadVAO, quadVBO;
+    unsigned int particleTexture; // 粒子纹理
     
     // 随机数生成器
     std::mt19937 rng;
@@ -84,6 +85,9 @@ private:
     
     // 着色器ID
     unsigned int particleShaderID;
+    
+    // 初始化粒子纹理
+    void initParticleTexture();
     
     // 更新单个粒子
     void updateParticle(Particle& particle, float deltaTime);
